@@ -85,6 +85,7 @@ export async function resolveModel(pair: LivePair | null): Promise<ResolvedModel
     modelName: found.model.name,
     apiKey: keys[found.provider.id],
     baseUrl: found.provider.baseUrl,
+    headers: found.provider.headers,
     maxOutputTokens: profile.maxOutput,
     // Ollama and LM Studio take one request at a time by default; more wait in the extension, not on the server.
     ...(LOCAL_KINDS.has(found.provider.kind) ? { maxConcurrent: 1 } : {}),

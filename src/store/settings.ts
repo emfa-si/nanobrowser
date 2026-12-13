@@ -113,6 +113,8 @@ export interface ProviderConfig {
   kind: ProviderKind;
   name: string;
   baseUrl?: string;
+  /** Extra HTTP headers for an OpenAI-compatible server; sent with every request, including model lists. */
+  headers?: Record<string, string>;
   models: ModelEntry[];
 }
 

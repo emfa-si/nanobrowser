@@ -3,8 +3,8 @@
 // src/llm from this page; settings are written through chrome.storage, with no worker command.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
-import { listModels, MAX_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW } from '@src/llm';
-import type { ConnectionResult, ModelList, ProviderKind } from '@src/llm';
+import { listModels, MAX_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, parseHeadersText } from '@src/llm';
+import type { ConnectionResult, HeadersProblem, ModelList, ProviderKind } from '@src/llm';
 import type { ReasoningEffort } from '@src/llm/catalogue';
 import {
   autoWindow,
@@ -433,7 +433,12 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
     setListError(null);
     setListing(true);
     try {
-      const list = await listModels({ kind: provider.kind, apiKey, baseUrl: provider.baseUrl });
+      const list = await listModels({
+        kind: provider.kind,
+        apiKey,
+        baseUrl: provider.baseUrl,
+        headers: provider.headers,
+      });
       if (asked !== listAsked.current) return;
       setListed(list);
       setShowAll(!list.models.length);
@@ -594,6 +599,15 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
             />
           </Line>
         ) : null}
+        {provider.kind === 'openai-compatible' ? (
+          <Line label={t('models.customHeaders')}>
+            <HeadersField
+              id={`custom-headers-${provider.id}`}
+              saved={provider.headers}
+              onSave={headers => void updateProvider(provider.id, { headers })}
+            />
+          </Line>
+        ) : null}
         <Line label={t('models.models')}>
           {provider.models.length ? (
             <ul className="mb-2 flex flex-wrap gap-2" aria-label={t('models.models')}>
@@ -664,6 +678,67 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
         ),
       )}
     </li>
+  );
+}
+
+const HEADERS_PROBLEM: Record<HeadersProblem, MessageKey> = {
+  'invalid-json': 'models.headersInvalidJson',
+  'not-object': 'models.headersNotObject',
+  'not-strings': 'models.headersNotStrings',
+};
+
+/**
+ * The Custom headers field: JSON kept as a draft until Enter or leaving the field, and kept only when it is an object
+ * of strings. An empty field stores no headers. An unreadable one shows why, and the previous headers stay in use.
+ */
+function HeadersField({
+  id,
+  saved,
+  onSave,
+}: {
+  id: string;
+  saved?: Record<string, string>;
+  onSave: (headers: Record<string, string> | undefined) => void;
+}) {
+  const shown = saved && Object.keys(saved).length ? JSON.stringify(saved) : '';
+  const [draft, setDraft] = useState<string | null>(null);
+  const [problem, setProblem] = useState<HeadersProblem | null>(null);
+  const save = (text: string) => {
+    const { headers, problem: found } = parseHeadersText(text);
+    if (found) {
+      setProblem(found);
+      return;
+    }
+    setProblem(null);
+    setDraft(null);
+    onSave(headers && Object.keys(headers).length ? headers : undefined);
+  };
+  return (
+    <div className="flex flex-col gap-1">
+      <Input
+        aria-label={t('models.customHeaders')}
+        aria-invalid={!!problem}
+        aria-describedby={problem ? `${id}-error` : undefined}
+        className="w-full font-mono sm:max-w-sm"
+        value={draft ?? shown}
+        placeholder='{"x-opencode-session": "ses_..."}'
+        onChange={e => {
+          setDraft(e.target.value);
+          setProblem(null);
+        }}
+        onBlur={e => draft !== null && save(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Enter') save(e.currentTarget.value);
+        }}
+      />
+      {problem ? (
+        <span id={`${id}-error`} role="alert" className="text-sm text-nb-muted">
+          {t(HEADERS_PROBLEM[problem])}
+        </span>
+      ) : (
+        <span className="text-xs text-nb-muted">{t('models.customHeadersHint')}</span>
+      )}
+    </div>
   );
 }
 

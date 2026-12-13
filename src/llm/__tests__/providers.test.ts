@@ -5,6 +5,7 @@ import {
   createModel,
   openAICompatibleBaseUrl,
   parseBedrockKey,
+  parseHeadersText,
   redactingFetch,
 } from '../providers';
 import type { ModelSpec } from '../providers';
@@ -125,6 +126,63 @@ describe('providers', () => {
       apiKey: 'x',
     });
     expect(r.url).toBe('http://10.0.0.2:8000/v1/chat/completions');
+  });
+
+  it('a custom OpenAI-compatible endpoint sends its headers', async () => {
+    const r = await capture({
+      kind: 'openai-compatible',
+      modelName: 'm',
+      baseUrl: 'https://gateway.example/v1',
+      apiKey: 'x',
+      headers: { 'x-gateway': 'one', 'x-other': 'two' },
+    });
+    expect(r.headers.get('x-gateway')).toBe('one');
+    expect(r.headers.get('x-other')).toBe('two');
+    expect(r.headers.get('x-opencode-session')).toBeNull();
+  });
+
+  it('the user headers win over OpenRouter’s own', async () => {
+    const r = await capture({
+      kind: 'openrouter',
+      modelName: 'anthropic/claude-sonnet-5.5',
+      apiKey: 'or',
+      headers: { 'x-title': 'Mine', 'x-extra': 'kept' },
+    });
+    expect(r.headers.get('x-title')).toBe('Mine');
+    expect(r.headers.get('x-extra')).toBe('kept');
+    expect(r.headers.get('http-referer')).toBe('https://nanobrowser.ai');
+  });
+
+  it('OpenCode gets one session id, reused by every request the model makes', async () => {
+    const { fetch, requests } = captureFetch();
+    const chat = createModel(
+      { kind: 'openai-compatible', modelName: 'm', baseUrl: 'https://opencode.ai/zen/go/v1', apiKey: 'k' },
+      { fetch },
+    );
+    for (let turn = 0; turn < 2; turn++) {
+      await streamTurn({
+        chat,
+        system: 'You are a test.',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools,
+        retry: { attempts: 1, baseMs: 0, maxMs: 0 },
+      });
+    }
+    expect(requests).toHaveLength(2);
+    const first = requests[0].headers.get('x-opencode-session');
+    expect(first).toMatch(/^ses_[0-9a-f]{32}$/);
+    expect(requests[1].headers.get('x-opencode-session')).toBe(first);
+  });
+
+  it('an x-opencode-session the user set is kept, in any case', async () => {
+    const r = await capture({
+      kind: 'openai-compatible',
+      modelName: 'm',
+      baseUrl: 'https://opencode.ai/zen/go/v1',
+      apiKey: 'k',
+      headers: { 'X-OpenCode-Session': 'ses_mine' },
+    });
+    expect(r.headers.get('x-opencode-session')).toBe('ses_mine');
   });
 
   it('Bedrock API key: bearer auth on the regional runtime', async () => {
@@ -298,5 +356,26 @@ describe('helpers', () => {
 
   it("keeps OpenRouter's fixed address, whatever an older card stored", () => {
     expect(openAICompatibleBaseUrl('openrouter', 'https://example.com/v1')).toBe('https://openrouter.ai/api/v1');
+  });
+});
+
+describe('parseHeadersText', () => {
+  it('reads an object of strings, and an empty field as no headers', () => {
+    expect(parseHeadersText('')).toEqual({});
+    expect(parseHeadersText('   ')).toEqual({});
+    expect(parseHeadersText('{"x-gateway":"one","x-number":"2"}')).toEqual({
+      headers: { 'x-gateway': 'one', 'x-number': '2' },
+    });
+  });
+
+  it('refuses invalid JSON, non-objects and non-string values', () => {
+    for (const text of ['{', 'not json', '[]', '"text"', 'null', '1']) {
+      expect(parseHeadersText(text).problem).toBe(
+        text === '[]' || text === '"text"' || text === 'null' || text === '1' ? 'not-object' : 'invalid-json',
+      );
+    }
+    expect(parseHeadersText('{"x-gateway":1}').problem).toBe('not-strings');
+    expect(parseHeadersText('{"x-gateway":true}').problem).toBe('not-strings');
+    expect(parseHeadersText('{"x-gateway":{"nested":"no"}}').problem).toBe('not-strings');
   });
 });

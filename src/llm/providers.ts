@@ -16,6 +16,8 @@ export interface ModelSpec {
   modelName: string;
   apiKey?: string;
   baseUrl?: string;
+  /** Extra HTTP headers for an OpenAI-compatible server, merged over the provider's own. */
+  headers?: Record<string, string>;
   maxOutputTokens?: number;
   /** For a local server: at most this many requests at once to it. */
   maxConcurrent?: number;
@@ -152,6 +154,67 @@ export function openAICompatibleBaseUrl(kind: ProviderKind, baseUrl?: string): s
   return url;
 }
 
+/** Why a Custom headers field does not hold a JSON object of string to string. */
+export type HeadersProblem = 'invalid-json' | 'not-object' | 'not-strings';
+
+/**
+ * Reads the Custom headers field: empty means no headers, else a JSON object whose values are all strings. A field
+ * that cannot be read is reported, not stored, so a half-typed object never becomes a header on a request.
+ */
+export function parseHeadersText(text: string): { headers?: Record<string, string>; problem?: HeadersProblem } {
+  const trimmed = text.trim();
+  if (!trimmed) return {};
+  let value: unknown;
+  try {
+    value = JSON.parse(trimmed);
+  } catch {
+    return { problem: 'invalid-json' };
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { problem: 'not-object' };
+  const headers: Record<string, string> = {};
+  for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof item !== 'string') return { problem: 'not-strings' };
+    headers[name] = item;
+  }
+  return { headers };
+}
+
+/** Header names are case-insensitive: whether `headers` already has one, whatever its case. */
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  return Object.keys(headers).some(key => key.toLowerCase() === name.toLowerCase());
+}
+
+/** `ses_` and 32 hex characters, made once when a model client is built and sent by every request it makes. */
+function opencodeSession(): string {
+  return `ses_${crypto.randomUUID().replaceAll('-', '')}`;
+}
+
+/**
+ * The headers an OpenAI-compatible request carries: OpenRouter's own first, then the user's, so a user value wins.
+ * On opencode.ai a session id is added when the user set none: the API needs it to route a conversation and reuse its
+ * prompt cache. It is made here, when the client is built, so every request in the run reuses the one id.
+ */
+export function compatibleHeaders(
+  kind: ProviderKind,
+  baseUrl: string | undefined,
+  headers?: Record<string, string>,
+): Record<string, string> {
+  const merged: Record<string, string> = {
+    ...(kind === 'openrouter' ? { 'HTTP-Referer': 'https://nanobrowser.ai', 'X-Title': 'Nanobrowser' } : {}),
+    ...(headers ?? {}),
+  };
+  let host: string | undefined;
+  try {
+    host = baseUrl ? new URL(baseUrl).hostname : undefined;
+  } catch {
+    host = undefined;
+  }
+  if (host === 'opencode.ai' && !hasHeader(merged, 'x-opencode-session')) {
+    merged['x-opencode-session'] = opencodeSession();
+  }
+  return merged;
+}
+
 export function createModel(spec: ModelSpec, options: CreateModelOptions = {}): ChatModel {
   const { kind, modelName, apiKey } = spec;
   const fetch = options.fetch;
@@ -215,12 +278,12 @@ export function createModel(spec: ModelSpec, options: CreateModelOptions = {}): 
     default: {
       // Ollama, LM Studio, OpenRouter and any other OpenAI-compatible server: chat completions at the base URL.
       const accounting = kind === 'openrouter' ? usageAccounting(fetch ?? globalThis.fetch) : null;
+      const baseURL = openAICompatibleBaseUrl(kind, spec.baseUrl);
+      const headers = compatibleHeaders(kind, baseURL, spec.headers);
       const openai = createOpenAI({
         apiKey: apiKey || kind,
-        baseURL: openAICompatibleBaseUrl(kind, spec.baseUrl),
-        ...(kind === 'openrouter'
-          ? { headers: { 'HTTP-Referer': 'https://nanobrowser.ai', 'X-Title': 'Nanobrowser' } }
-          : {}),
+        baseURL,
+        ...(Object.keys(headers).length ? { headers } : {}),
         // OpenRouter reports a request's cost in its usage when asked.
         fetch: accounting?.fetch ?? fetch,
       });
